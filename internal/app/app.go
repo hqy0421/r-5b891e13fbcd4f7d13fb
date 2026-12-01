@@ -23,17 +23,18 @@ import (
 )
 
 type App struct {
-	Store      *store.Store
-	Discovery  *discovery.Catalog
-	Exporter   *exporter.Exporter
-	Exchange   *exchange.Client
-	Receiver   *exchange.Receiver
-	Reconcile  *reconcile.Controller
-	Projection *projection.Reader
-	Probe      *probe.Prober
-	Audit      *audit.Auditor
-	Logger     *slog.Logger
-	Faults     *Faults
+	Store          *store.Store
+	Discovery      *discovery.Catalog
+	Exporter       *exporter.Exporter
+	Exchange       *exchange.Client
+	Receiver       *exchange.Receiver
+	Reconcile      *reconcile.Controller
+	Projection     *projection.Reader
+	Probe          *probe.Prober
+	ProbeScheduler *probe.Scheduler
+	Audit          *audit.Auditor
+	Logger         *slog.Logger
+	Faults         *Faults
 }
 
 type Config struct {
@@ -42,6 +43,9 @@ type Config struct {
 	ExchangeTimeout time.Duration
 	ProbeTimeout    time.Duration
 	ProbeLease      time.Duration
+	ProbeInterval   time.Duration
+	ProbeBatch      int
+	ProbeWorkers    int
 	Faults          *Faults
 }
 
@@ -55,10 +59,13 @@ func New(config Config) *App {
 		faults = NewFaults()
 	}
 	catalog := discovery.New(config.Store)
+	prober := probe.New(config.Store, config.ProbeTimeout, config.ProbeLease)
 	return &App{Store: config.Store, Discovery: catalog, Exporter: exporter.New(config.Store, catalog),
 		Exchange: exchange.NewClient(config.Store, config.ExchangeTimeout), Receiver: exchange.NewReceiver(config.Store),
 		Reconcile: reconcile.New(config.Store), Projection: projection.New(config.Store),
-		Probe: probe.New(config.Store, config.ProbeTimeout, config.ProbeLease), Audit: audit.New(config.Store), Logger: logger, Faults: faults}
+		Probe: prober, ProbeScheduler: probe.NewScheduler(config.Store, prober, probe.SchedulerConfig{
+			Interval: config.ProbeInterval, Batch: config.ProbeBatch, Workers: config.ProbeWorkers}, logger),
+		Audit: audit.New(config.Store), Logger: logger, Faults: faults}
 }
 
 func (a *App) Handler() http.Handler {
@@ -230,6 +237,7 @@ func (a *App) receive(w http.ResponseWriter, r *http.Request) {
 	}
 	if !a.Faults.Enabled("hold-reconcile") && !a.Faults.Enabled("projection-failure") {
 		_, _ = a.Reconcile.Run(r.Context(), len(batch.Envelopes))
+		a.ProbeScheduler.Notify()
 	}
 	_, _, ack, ackErr := a.Store.PeerWatermarks(r.Context(), batch.SourceCluster)
 	if ackErr == nil {
@@ -259,6 +267,7 @@ func (a *App) runReconcile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	a.ProbeScheduler.Notify()
 	writeJSON(w, http.StatusOK, value)
 }
 func (a *App) listImports(w http.ResponseWriter, r *http.Request) {

@@ -200,7 +200,15 @@ func TestClusterIdentityCannotOpenAnotherClustersDatabase(t *testing.T) {
 
 func openStore(t *testing.T, cluster string) *store.Store {
 	t.Helper()
-	database, err := store.Open(context.Background(), filepath.Join(t.TempDir(), cluster+".db"), cluster)
+	return openStoreAt(t, newDBPath(t), cluster)
+}
+func newDBPath(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(t.TempDir(), "state.db")
+}
+func openStoreAt(t *testing.T, path, cluster string) *store.Store {
+	t.Helper()
+	database, err := store.Open(context.Background(), path, cluster)
 	if err != nil {
 		t.Fatal(err)
 	}

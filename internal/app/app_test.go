@@ -4,10 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"servicefederator/internal/app"
 	"servicefederator/internal/store"
@@ -84,6 +88,56 @@ func TestProjectionFailureDoesNotAcknowledgeMessage(t *testing.T) {
 	}
 	if len(pending) != 0 {
 		t.Fatalf("reconciled message did not acknowledge: %d", len(pending))
+	}
+}
+
+func TestReconcileTriggersScheduledProbeRenewal(t *testing.T) {
+	fixture := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer fixture.Close()
+	_, fixturePort, err := net.SplitHostPort(strings.TrimPrefix(fixture.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(fixturePort)
+	if err != nil {
+		t.Fatal(err)
+	}
+	producerStore := openStore(t, "producer")
+	consumerStore := openStore(t, "consumer")
+	producer := app.New(app.Config{Store: producerStore})
+	consumer := app.New(app.Config{Store: consumerStore, ProbeTimeout: time.Second, ProbeLease: 15 * time.Second,
+		ProbeInterval: time.Hour, ProbeBatch: 8, ProbeWorkers: 2})
+	consumerServer := httptest.NewServer(consumer.Handler())
+	defer consumerServer.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		consumer.ProbeScheduler.Run(ctx)
+		close(done)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	putJSON(t, producer.Handler(), "/v1/peers/consumer", map[string]any{"base_url": consumerServer.URL, "priority": 100}, http.StatusOK)
+	postJSON(t, producer.Handler(), "/v1/services", map[string]any{"uid": "catalog-uid", "namespace": "default", "name": "catalog", "generation": 1,
+		"ports":     []map[string]any{{"name": "http", "protocol": "http", "port": 80, "target_port": port}},
+		"endpoints": []map[string]any{{"uid": "catalog-1", "host": "127.0.0.1", "instance_generation": 1}}}, http.StatusCreated)
+	postJSON(t, producer.Handler(), "/v1/exports/catalog-uid", map[string]any{"peers": []string{"consumer"}}, http.StatusCreated)
+	postJSON(t, producer.Handler(), "/v1/exchange/sync/consumer", map[string]any{}, http.StatusOK)
+	probeKey := store.ProbeKey{SourceCluster: "producer", ServiceUID: "catalog-uid", ExportEpoch: 1, EndpointUID: "catalog-1", InstanceGeneration: 1, PortName: "http"}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		result, err := consumerStore.Probe(context.Background(), probeKey)
+		if err == nil && result.Healthy {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("reconcile did not trigger a scheduled probe: %+v err=%v", result, err)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

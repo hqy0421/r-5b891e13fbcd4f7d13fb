@@ -9,6 +9,7 @@ ServiceFederator projects an exported HTTP service from one cluster into other c
 - A consumer accepts continuous per-source sequences. Receipt does not acknowledge delivery; the acknowledgement advances only after remote state, the multi-source decision, endpoint ownership, the import and its receipt commit together.
 - Compatible sources can share one projected endpoint. A withdrawal removes only that source's reference and deletes the endpoint after its final reference disappears.
 - Health leases include the source, service UID, export epoch, endpoint UID, instance generation and port name. An address reused by a new process cannot inherit an old result.
+- Lease renewal runs as a bounded background scheduler: batches are selected by lease deadline with round-robin fairness across services, concurrency is capped, and a failed probe never extends the old lease. Planning state comes from the persisted leases, so restarts keep priorities and a contract or instance generation change invalidates queued and in-flight work.
 - The version 1 fixed-import database remains executable input. Opening it with the current server migrates source ownership and emits one migration receipt per original source.
 
 ## Run the topology
@@ -96,7 +97,7 @@ go vet ./...
 docker build -t servicefederator:local .
 ```
 
-The native tests cover independent fanout streams, sequence gaps, projection acknowledgement boundaries, shared endpoint withdrawal, generation-bound probes, cluster identity and the real v1 migration. `/v1/audit` cross-checks watermarks, imports, source references, decision heads, record digests, live probe ownership and duplicate receipts from one read transaction.
+The native tests cover independent fanout streams, sequence gaps, projection acknowledgement boundaries, shared endpoint withdrawal, generation-bound probes, bounded probe scheduling, cluster identity and the real v1 migration. `/v1/audit` cross-checks watermarks, imports, source references, decision heads, record digests, live probe ownership and duplicate receipts from one read transaction.
 
 ## Directory map
 
@@ -109,7 +110,7 @@ internal/exporter     immutable export epochs and fanout
 internal/exchange     HTTP delivery and receive streams
 internal/reconcile    pending-message controller
 internal/projection   imported service read model
-internal/probe        generation-bound HTTP leases
+internal/probe        bounded lease renewal scheduler and generation-bound HTTP probes
 internal/store        SQLite schema, transactions and migration
 internal/audit        cross-table consistency report
 scripts               repeatable normal and failure demonstrations

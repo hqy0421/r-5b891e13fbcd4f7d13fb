@@ -38,7 +38,7 @@ func (p *Prober) ProbeImport(ctx context.Context, key store.ServiceKey) ([]store
 	results := make([]store.ProbeResult, 0, len(targets))
 	for _, target := range targets {
 		result := p.run(ctx, target.ProbeKey, target.Host, target.Port)
-		if err := p.store.SaveProbe(ctx, result); err != nil {
+		if _, err := p.store.SaveProbeIfCurrent(ctx, result); err != nil {
 			return results, err
 		}
 		results = append(results, result)

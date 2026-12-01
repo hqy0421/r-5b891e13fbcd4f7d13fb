@@ -22,6 +22,12 @@ The import is a read model for a namespace/name key. `endpoint_sources` records 
 
 An HTTP probe is keyed by source cluster, service UID, export epoch, endpoint UID, endpoint instance generation and port name. The tuple is intentionally more specific than an address. A new contract, source or process gets no health status until it is checked. The `/healthz` request goes to the selected target port and stores its bounded lease; consumers expose the result beside the imported endpoint.
 
+## Probe scheduling
+
+Lease renewal is a background scheduler, not a request fan-out. Every planning cycle re-derives the due set from the persisted `probes` leases joined with the live projection, so a process restart loses no priority and never-probed endpoints are the most overdue. Each cycle admits at most a configured batch, and at most a configured number of probes run concurrently. Batch selection walks services round-robin — the oldest lease of each service in turn — so a simultaneous mass expiry of one service cannot starve the others.
+
+A failed probe never extends the lease its predecessor granted: the stored lease is clamped to the previous one (a first failure leases nothing beyond its check time), the endpoint stays due, and consecutive failures are counted. A contract or instance generation change replaces the endpoint source rows, which removes the old probe identity from the next plan, cancels its in-flight request, and transactionally refuses to persist a result whose identity no longer matches the projection. A reconcile run signals the scheduler to replan immediately instead of waiting for the next cycle.
+
 ## Migration
 
 Schema version 1 recorded fixed imported rows without delivery logs, export epochs or source reference tables. Its executable writer is `cmd/legacy-fixture`. The upgrade groups the original rows by source service, creates epoch 1 source exports, reconciles each display key, projects endpoint ownership and records one receipt per source. Schema version 2 gains generation-bound probe leases in version 3. The database cluster identity is retained throughout and prevents accidental attachment to another cluster process.
